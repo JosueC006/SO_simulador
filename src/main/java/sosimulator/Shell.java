@@ -3,18 +3,24 @@ package sosimulator;
 import sosimulator.fs.FileSystem;
 import sosimulator.io.*;
 import sosimulator.raid.*;
+import sosimulator.sec.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
 
 public class Shell {
     private final FileSystem fs;
     private final IoDevice io;
     private final RaidDevice rd;
+    private final SecurityContext sec;
+    private final Scanner in = new Scanner(System.in);
 
-    public Shell(FileSystem fs, IoDevice io, RaidDevice rd) { this.fs = fs; this.io = io; this.rd = rd; }
+    public Shell(FileSystem fs, IoDevice io, RaidDevice rd, SecurityContext sec) {
+        this.fs = fs; this.io = io; this.rd = rd; this.sec = sec;
+    }
 
     public void run() {
-        Scanner in = new Scanner(System.in);
+        System.out.print(prompt() + " > ");
         System.out.println("Simulador de SO - digite 'help' para ver os comandos.");
         while (true) {
             System.out.print(fs.pwd() + " > ");
@@ -24,14 +30,24 @@ public class Shell {
             if (line.equals("exit")) break;
             try {
                 execute(line);
+            } catch (AccessDeniedException e) {
+                System.out.println(e.getMessage());
             } catch (Exception e) {
                 System.out.println("Erro: " + e.getMessage());
             }
         }
     }
 
+    private String prompt() {
+        if (!sec.session().isLoggedIn()) return "(sem login)";
+        String m = sec.session().isKernel() ? "KERNEL" : "USUARIO";
+        return sec.session().user().getName() + "|" + m + " " + fs.pwd();
+    }
+
     private void execute(String line) {
         String[] t = line.split("\\s+");
+        if (!sec.session().isLoggedIn() && !t[0].equals("login") && !t[0].equals("help"))
+            throw new SecurityException("Faça login primeiro: login --user <nome>");
         switch (t[0]) {
             case "mkdir" -> fs.mkdir(arg(t, 1));
             case "rmdir" -> fs.rmdir(arg(t, 1));
@@ -54,7 +70,15 @@ public class Shell {
                 fs.write(path, text);
                 System.out.print(io.pendingReport());
             }
-            case "cat" -> System.out.println(fs.read(arg(t, 1)));
+            case "read_file", "cat" -> {
+                if (t.length > 2 && t[2].equals("--key")) System.out.println(fs.read(t[1], keyArg(line)));
+                else System.out.println(fs.read(arg(t, 1)));
+            }
+            case "chmod" -> fs.chmod(arg(t, 2), Permissions.parseOctal(arg(t, 1)));
+            case "chown" -> {                       // chown <usuario>[:grupo] <caminho>
+                String[] og = arg(t, 1).split(":");
+                fs.chown(arg(t, 2), og[0], og.length > 1 ? og[1] : null);
+            }
             case "fs_status" -> System.out.print(fs.fsStatus(t.length > 1 && t[1].equals("--details")));
             case "help" -> help();
             case "io_queue" -> System.out.print(io.pendingReport());
@@ -72,13 +96,71 @@ public class Shell {
                     default -> throw new IllegalArgumentException("Use: fcfs, sstf, scan ou cscan");
                 }
             }
-            case "raid_status" -> System.out.print(rd.status());
-            case "raid_last"   -> System.out.println(rd.lastOperation());
-            case "raid_stripe" -> System.out.print(rd.stripeReport(Integer.parseInt(arg(t, 1))));
-            case "raid_fail"   -> { rd.failDisk(Integer.parseInt(arg(t, 1)));
-                System.out.println("* Falha forçada no Disco " + t[1] + "!"); }
-            case "raid_replace"-> { rd.replaceDisk(Integer.parseInt(arg(t, 1)));
-                System.out.println("Disco " + t[1] + " substituído e reconstruído [OK]"); }
+            case "raid_status" -> {
+                sec.requireKernel("raid_status");
+                System.out.print(rd.status());
+            }
+            case "raid_last"   -> {
+                sec.requireKernel("raid_last");
+                System.out.println(rd.lastOperation());
+            }
+            case "raid_stripe" -> {
+                System.out.print(rd.stripeReport(Integer.parseInt(arg(t, 1))));
+                sec.requireKernel("raid_stripe");
+            }
+            case "raid_fail"   -> {
+                sec.requireKernel("raid_fail");
+                rd.failDisk(Integer.parseInt(arg(t, 1)));
+                System.out.println("* Falha forçada no Disco " + t[1] + "!");
+            }
+            case "raid_replace"-> {
+                sec.requireKernel("raid_replace");
+                rd.replaceDisk(Integer.parseInt(arg(t, 1)));
+                System.out.println("Disco " + t[1] + " substituído e reconstruído [OK]");
+            }
+            case "login" -> {
+                if (t.length != 3 || !t[1].equals("--user"))
+                    throw new IllegalArgumentException("Uso: login --user <nome>");
+                System.out.print("Senha: ");
+                String pass = in.nextLine();
+                User u = sec.login(t[2], pass);
+                System.out.printf("Autenticado com sucesso. Usuário: '%s' | Grupo: '%s' | Modo: %s%n",
+                        u.getName(), u.primaryGroup(), sec.session().mode());
+            }
+            case "logout" -> { sec.logout(); System.out.println("Sessão encerrada."); }
+            case "whoami" -> System.out.printf("%s | Grupos: %s | Modo: %s%n",
+                    sec.session().user().getName(), sec.session().user().getGroups(), sec.session().mode());
+            case "groupadd" -> { sec.requireKernel("groupadd"); sec.users().addGroup(arg(t, 1)); }
+            case "useradd" -> {   // useradd <nome> <grupo> <senha>
+                sec.requireKernel("useradd");
+                sec.users().addUser(arg(t, 1), arg(t, 3), arg(t, 2));
+            }
+            case "usermod" -> {   // usermod <usuario> <grupo>  (adiciona a um grupo)
+                sec.requireKernel("usermod");
+                sec.users().addToGroup(arg(t, 1), arg(t, 2));
+            }
+            case "users" -> System.out.print(sec.users().list());
+            case "audit_log" -> { sec.requireKernel("audit_log"); System.out.print(sec.audit().render()); }
+            case "encrypt_file" -> {
+                String path = arg(t, 1);
+                fs.encrypt(path, keyArg(line));
+                System.out.printf("Arquivo '%s' criptografado com sucesso.%n", path);
+                System.out.println("Conteúdo gravado nos blocos físicos: \"" + fs.read(path) + "\"");
+            }
+            case "decrypt_file" -> {
+                String path = arg(t, 1);
+                fs.decrypt(path, keyArg(line));
+                System.out.printf("Arquivo '%s' descriptografado com sucesso.%n", path);
+            }
+            case "antivirus_scan" -> System.out.print(fs.antivirusScan(arg(t, 1)));
+            case "disk_tamper" -> {      // disk_tamper <bloco> <texto>: simula um ataque direto ao disco
+                String[] p = line.split("\\s+", 3);
+                if (p.length < 3) throw new IllegalArgumentException("Uso: disk_tamper <bloco> <texto>");
+                int block = Integer.parseInt(p[1]);
+                io.rawWrite(block, p[2].getBytes(StandardCharsets.UTF_8));
+                System.out.println("[SIMULAÇÃO DE ATAQUE] Bloco " + block
+                        + " alterado direto no disco, sem passar pelo sistema de arquivos.");
+            }
             default -> System.out.println("Comando desconhecido: " + t[0]);
         }
     }
@@ -88,12 +170,45 @@ public class Shell {
         return t[i];
     }
 
+    private String keyArg(String line) {
+        int i = line.indexOf("--key");
+        if (i < 0) throw new IllegalArgumentException("Uso: <comando> <caminho> --key \"chave\"");
+        String key = line.substring(i + 5).trim();
+        if (key.length() >= 2 && key.startsWith("\"") && key.endsWith("\""))
+            key = key.substring(1, key.length() - 1);
+        if (key.isEmpty()) throw new IllegalArgumentException("Chave vazia");
+        return key;
+    }
+
     private void help() {
         System.out.println("""
-                mkdir <caminho>              rmdir <caminho>
-                create <caminho> --size 10KB rm <caminho>
-                mv <origem> <destino>        cd <caminho> | pwd | ls [caminho] | tree
-                write <caminho> <texto>      cat <caminho>
-                fs_status                    exit""");
+            === SISTEMA DE ARQUIVOS ===
+            mkdir <caminho>                      rmdir <caminho>
+            create <caminho> --size 10KB         rm <caminho>
+            mv <origem> <destino>                cd <caminho> | pwd | tree
+            ls [caminho]                         write_file <caminho> "texto"
+            read_file <caminho> (ou cat)         fs_status [--details]
+
+            === ENTRADA/SAÍDA ===
+            io_queue                             io_flush
+            io_head <trilha>                     io_req <trilha> [<trilha> ...]
+            io_sched fcfs|sstf|scan|cscan        (exige kernel)
+
+            === RAID ===
+            raid_status                          raid_last
+            raid_stripe <linha>                  raid_fail <disco>      (kernel)
+            raid_replace <disco>   (kernel)
+
+            === SEGURANÇA ===
+            login --user <nome>                  logout | whoami | users
+            groupadd <grupo>                     (kernel)
+            useradd <nome> <grupo> <senha>       (kernel)
+            usermod <usuario> <grupo>            (kernel)
+            chmod <755> <caminho>                chown <usuario>[:grupo] <caminho>  (kernel)
+            encrypt_file <caminho> --key "k"     decrypt_file <caminho> --key "k"
+            read_file <caminho> --key "k"        antivirus_scan <caminho>  (kernel)
+            disk_tamper <bloco> <texto>          audit_log              (kernel)
+
+            exit""");
     }
 }

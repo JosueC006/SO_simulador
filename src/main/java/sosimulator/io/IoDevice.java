@@ -68,4 +68,9 @@ public class IoDevice implements BlockDevice {
         queue.clear();
         return report + r.render();
     }
+
+    /** Simula um ataque: grava direto no dispositivo interno, sem fila de E/S e sem registro de integridade. */
+    public void rawWrite(int blockNo, byte[] data) {
+        inner.write(blockNo, data);
+    }
 }
