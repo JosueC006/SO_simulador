@@ -1,18 +1,18 @@
 package sosimulator.fs;
 
 import sosimulator.alloc.*;
-import sosimulator.disk.Disco;
+import sosimulator.disk.BlockDevice;
 
 import java.nio.charset.StandardCharsets;
 
 public class FileSystem {
-    private final Disco disk;
+    private final BlockDevice disk;
     private final AllocationStrategy strategy;
     private final DirectoryNode root = new DirectoryNode("");
     private final PathResolver resolver = new PathResolver(root);
     private DirectoryNode cwd = root;
 
-    public FileSystem(Disco disk, AllocationStrategy strategy) {
+    public FileSystem(BlockDevice disk, AllocationStrategy strategy) {
         this.disk = disk;
         this.strategy = strategy;
         root.setMetaBlock(strategy.allocateRoot(root::getPath));

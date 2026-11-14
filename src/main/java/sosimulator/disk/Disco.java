@@ -1,6 +1,6 @@
 package sosimulator.disk;
 
-public class Disco {
+public class Disco implements BlockDevice{
     private final int blockSize;
     private final int totalBlocks;
     private final byte[][] blocks;
@@ -11,14 +11,19 @@ public class Disco {
         this.blocks = new byte[totalBlocks][blockSize];
     }
 
+    @Override
     public int getBlockSize()   { return blockSize; }
+
+    @Override
     public int getTotalBlocks() { return totalBlocks; }
 
+    @Override
     public byte[] read(int blockNo) {
         checkRange(blockNo);
         return blocks[blockNo].clone();
     }
 
+    @Override
     public void write(int blockNo, byte[] data) {
         checkRange(blockNo);
         if (data.length > blockSize)
