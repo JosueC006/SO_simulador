@@ -4,6 +4,7 @@ import sosimulator.alloc.IndexedAllocation;
 import sosimulator.disk.Disco;
 import sosimulator.fs.FileSystem;
 import sosimulator.io.IoDevice;
+import sosimulator.mem.MemManager;
 import sosimulator.raid.*;
 import sosimulator.sec.SecurityContext;
 
@@ -15,6 +16,7 @@ public class Main {
         IoDevice io = new IoDevice(disco, 199, 53);   // 200 trilhas, cabeça na trilha 53
         FileSystem fs = new FileSystem(io,
                 new IndexedAllocation(io.getTotalBlocks(), io.getBlockSize()), sec);
-        new Shell(fs, io, raid, sec).run();
+        MemManager mem = new MemManager(4096, 1024, 128, 4);
+        new Shell(fs, io, raid, sec, mem).run();
     }
 }

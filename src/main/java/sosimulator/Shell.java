@@ -2,21 +2,25 @@ package sosimulator;
 
 import sosimulator.fs.FileSystem;
 import sosimulator.io.*;
+import sosimulator.mem.*;
 import sosimulator.raid.*;
 import sosimulator.sec.*;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class Shell {
     private final FileSystem fs;
     private final IoDevice io;
     private final RaidDevice rd;
     private final SecurityContext sec;
+    private final MemManager mem;
     private final Scanner in = new Scanner(System.in);
 
-    public Shell(FileSystem fs, IoDevice io, RaidDevice rd, SecurityContext sec) {
-        this.fs = fs; this.io = io; this.rd = rd; this.sec = sec;
+    public Shell(FileSystem fs, IoDevice io, RaidDevice rd, SecurityContext sec, MemManager mem) {
+        this.fs = fs; this.io = io; this.rd = rd; this.sec = sec; this.mem = mem;
     }
 
     public void run() {
@@ -36,6 +40,12 @@ public class Shell {
                 System.out.println("Erro: " + e.getMessage());
             }
         }
+    }
+
+    private String opt(String line, String flag) {
+        Matcher m = Pattern.compile(flag + "\\s+(?:\"([^\"]*)\"|(\\S+))").matcher(line);
+        if (!m.find()) throw new IllegalArgumentException("Faltou a opção " + flag);
+        return m.group(1) != null ? m.group(1) : m.group(2);
     }
 
     private String prompt() {
@@ -161,8 +171,79 @@ public class Shell {
                 System.out.println("[SIMULAÇÃO DE ATAQUE] Bloco " + block
                         + " alterado direto no disco, sem passar pelo sistema de arquivos.");
             }
+            case "create_process" -> {
+                String name = opt(line, "--name");
+                long bytes = FileSystem.parseSize(opt(line, "--size"));
+                switch (opt(line, "--type").toLowerCase()) {
+                    case "critical" -> {
+                        sec.requireKernel("create_process --type critical");
+                        int kb = (int) Math.ceil(bytes / 1024.0);
+                        System.out.println(mem.createCritical(name, kb));
+                        sec.audit().log("PROCESSO CRÍTICO CRIADO: '" + name + "' (" + kb + " KB)");
+                    }
+                    case "normal" -> {
+                        System.out.print(mem.createNormal(name, bytes));
+                        sec.audit().log("PROCESSO NORMAL CRIADO: '" + name + "' (" + bytes + " bytes) por '"
+                                + sec.session().user().getName() + "'");
+                    }
+                    default -> throw new IllegalArgumentException("Tipo inválido: use critical ou normal");
+                }
+            }
+            case "terminate_process" -> {
+                String name = opt(line, "--name");
+                if (!mem.paged().exists(name)) sec.requireKernel("terminate_process (crítico)");
+                System.out.print(mem.terminate(name));
+                sec.audit().log("PROCESSO ENCERRADO: '" + name + "' por '" + sec.session().user().getName() + "'");
+            }
+            case "memory_status" -> {
+                boolean frames = line.contains("--frames");
+                if (line.contains("--reserved"))
+                    System.out.print(mem.reservedReport() + System.lineSeparator() + mem.reservedOccupancy());
+                else if (line.contains("--virtual"))
+                    System.out.print(mem.virtualOccupancy(frames));
+                else
+                    System.out.print(mem.reservedOccupancy() + System.lineSeparator() + mem.virtualOccupancy(frames));
+            }
+            case "memory_compact" -> {
+                sec.requireKernel("memory_compact");
+                System.out.print(mem.compactReserved());
+                sec.audit().log("COMPACTAÇÃO da área reservada executada");
+            }
+            case "translate_address" -> System.out.print(
+                    mem.translate(opt(line, "--process"), Integer.parseInt(opt(line, "--page"))));
+            case "load_page" -> System.out.print(
+                    mem.loadPage(opt(line, "--process"), Integer.parseInt(opt(line, "--page"))));
+            case "page_table" -> System.out.print(mem.pageTable(opt(line, "--process")));
+            case "execute_step" -> {
+                Matcher m = Pattern.compile("(\\d+)").matcher(opt(line, "--instruction"));
+                if (!m.find()) throw new IllegalArgumentException("A instrução precisa citar uma página, ex.: \"LOAD_DATA Página 2\"");
+                System.out.print(mem.execute(opt(line, "--process"), Integer.parseInt(m.group(1))));
+            }
+            case "set_replacement" -> {
+                sec.requireKernel("set_replacement");
+                ReplacementAlgorithm a = switch (arg(t, 1).toLowerCase()) {
+                    case "lru" -> ReplacementAlgorithm.LRU;
+                    case "second_chance", "segunda_chance" -> ReplacementAlgorithm.SEGUNDA_CHANCE;
+                    case "fifo" -> ReplacementAlgorithm.FIFO;
+                    default -> throw new IllegalArgumentException("Use: lru, second_chance ou fifo");
+                };
+                mem.setAlgorithm(a);
+                System.out.println("Algoritmo de substituição: " + a.label);
+            }
+            case "paging_stats" -> System.out.print(mem.pagingStats());
+            case "frag_report" -> System.out.print(mem.fragmentationReport());
+            case "memory_report_interval" -> {
+                sec.requireKernel("memory_report_interval");
+                int n = Integer.parseInt(arg(t, 1));
+                mem.setReportInterval(n);
+                System.out.println(n == 0 ? "Relatório periódico desligado."
+                        : "Relatório periódico a cada " + n + " operações de memória.");
+            }
             default -> System.out.println("Comando desconhecido: " + t[0]);
         }
+        if (java.util.Set.of("create_process", "terminate_process", "execute_step",
+                "load_page", "load_range", "memory_compact").contains(t[0]))
+            System.out.print(mem.tick());
     }
 
     private String arg(String[] t, int i) {
@@ -208,6 +289,23 @@ public class Shell {
             encrypt_file <caminho> --key "k"     decrypt_file <caminho> --key "k"
             read_file <caminho> --key "k"        antivirus_scan <caminho>  (kernel)
             disk_tamper <bloco> <texto>          audit_log              (kernel)
+            
+            === MEMÓRIA ===
+            login --user root
+            create_process --name "Kernel_DiskDriver" --size 512KB --type critical
+            create_process --name "Kernel_NetDriver" --size 1024KB --type critical
+            create_process --name "Kernel_CryptoEngine" --size 512KB --type critical
+            terminate_process --name "Kernel_NetDriver"
+            memory_status --reserved
+            create_process --name "Kernel_Big" --size 1536KB --type critical
+            memory_compact --reserved
+            create_process --name "Kernel_Big" --size 1536KB --type critical
+            translate_address --process X --page N
+            load_page --process X --page N (provisório)
+            page_table --process X
+            memory_status [--reserved | --virtual [--frames]]
+            frag_report
+            memory_report_interval <N> (kernel)
 
             exit""");
     }
