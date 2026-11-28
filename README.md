@@ -90,7 +90,3 @@ A decisão central é que o `FileSystem` conhece apenas a interface `BlockDevice
 - **Compactação**: apenas reajusta endereços. Um SO real também copiaria o conteúdo e atualizaria os registradores base.
 - **Threads**: executam em roteiros determinísticos e não consomem o `burst` do processo.
 - **Hash de senha**: SHA-256 com salt e iterações atende ao enunciado. Em produção seria usado bcrypt, scrypt ou PBKDF2.
-
-## Roteiro de demonstração
-
-Veja [`ROTEIRO_DEMO.md`](ROTEIRO_DEMO.md): uma sequência de comandos por etapa, com o resultado esperado.
