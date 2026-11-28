@@ -3,10 +3,13 @@ package sosimulator;
 import sosimulator.fs.FileSystem;
 import sosimulator.io.*;
 import sosimulator.mem.*;
+import sosimulator.proc.ProcessManager;
 import sosimulator.raid.*;
 import sosimulator.sec.*;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Scanner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -17,10 +20,11 @@ public class Shell {
     private final RaidDevice rd;
     private final SecurityContext sec;
     private final MemManager mem;
+    private final ProcessManager procs;
     private final Scanner in = new Scanner(System.in);
 
-    public Shell(FileSystem fs, IoDevice io, RaidDevice rd, SecurityContext sec, MemManager mem) {
-        this.fs = fs; this.io = io; this.rd = rd; this.sec = sec; this.mem = mem;
+    public Shell(FileSystem fs, IoDevice io, RaidDevice rd, SecurityContext sec, MemManager mem, ProcessManager procs) {
+        this.fs = fs; this.io = io; this.rd = rd; this.sec = sec; this.mem = mem; this.procs = procs;
     }
 
     public void run() {
@@ -46,6 +50,13 @@ public class Shell {
         Matcher m = Pattern.compile(flag + "\\s+(?:\"([^\"]*)\"|(\\S+))").matcher(line);
         if (!m.find()) throw new IllegalArgumentException("Faltou a opção " + flag);
         return m.group(1) != null ? m.group(1) : m.group(2);
+    }
+
+    private List<String> optAll(String line, String flag) {
+        List<String> out = new ArrayList<>();
+        Matcher m = Pattern.compile(flag + "\\s+(?:\"([^\"]*)\"|(\\S+))").matcher(line);
+        while (m.find()) out.add(m.group(1) != null ? m.group(1) : m.group(2));
+        return out;
     }
 
     private String prompt() {
@@ -173,28 +184,49 @@ public class Shell {
             }
             case "create_process" -> {
                 String name = opt(line, "--name");
-                long bytes = FileSystem.parseSize(opt(line, "--size"));
-                switch (opt(line, "--type").toLowerCase()) {
-                    case "critical" -> {
-                        sec.requireKernel("create_process --type critical");
-                        int kb = (int) Math.ceil(bytes / 1024.0);
-                        System.out.println(mem.createCritical(name, kb));
-                        sec.audit().log("PROCESSO CRÍTICO CRIADO: '" + name + "' (" + kb + " KB)");
+                if (line.contains("--burst")) {                       // Etapa 5: processo com perfil de CPU/E/S
+                    boolean critical = line.contains("--type") && opt(line, "--type").equalsIgnoreCase("critical");
+                    if (critical) sec.requireKernel("create_process --type critical");
+                    long bytes = line.contains("--size") ? FileSystem.parseSize(opt(line, "--size")) : -1;
+                    int burst = ProcessManager.parseMs(opt(line, "--burst"));
+                    int prio = line.contains("--priority") ? Integer.parseInt(opt(line, "--priority")) : 2;
+                    Integer arrival = line.contains("--arrival") ? ProcessManager.parseMs(opt(line, "--arrival")) : null;
+                    int[] refs = null;
+                    if (line.contains("--refs"))
+                        refs = java.util.Arrays.stream(opt(line, "--refs").split(",")).mapToInt(s -> Integer.parseInt(s.trim())).toArray();
+                    String user = sec.session().user().getName();
+                    System.out.print(procs.create(name, critical, burst, prio, bytes, optAll(line, "--syscall"), arrival, user, refs));
+                    sec.audit().log("PROCESSO CRIADO (E5): '" + name + "' burst=" + burst + "ms prio=" + prio + " por '" + user + "'");
+                } else {                                               // Etapa 4: só memória
+                    long bytes = FileSystem.parseSize(opt(line, "--size"));
+                    switch (opt(line, "--type").toLowerCase()) {
+                        case "critical" -> {
+                            sec.requireKernel("create_process --type critical");
+                            int kb = (int) Math.ceil(bytes / 1024.0);
+                            System.out.println(mem.createCritical(name, kb));
+                            sec.audit().log("PROCESSO CRÍTICO CRIADO: '" + name + "' (" + kb + " KB)");
+                        }
+                        case "normal" -> {
+                            System.out.print(mem.createNormal(name, bytes));
+                            sec.audit().log("PROCESSO NORMAL CRIADO: '" + name + "' (" + bytes + " bytes) por '"
+                                    + sec.session().user().getName() + "'");
+                        }
+                        default -> throw new IllegalArgumentException("Tipo inválido: use critical ou normal");
                     }
-                    case "normal" -> {
-                        System.out.print(mem.createNormal(name, bytes));
-                        sec.audit().log("PROCESSO NORMAL CRIADO: '" + name + "' (" + bytes + " bytes) por '"
-                                + sec.session().user().getName() + "'");
-                    }
-                    default -> throw new IllegalArgumentException("Tipo inválido: use critical ou normal");
                 }
             }
             case "terminate_process" -> {
                 String name = opt(line, "--name");
-                if (!mem.paged().exists(name)) sec.requireKernel("terminate_process (crítico)");
-                System.out.print(mem.terminate(name));
+                if (procs.exists(name)) {
+                    if (procs.isCritical(name)) sec.requireKernel("terminate_process (crítico)");
+                    System.out.print(procs.terminate(name, sec.session().user().getName(), sec.session().isKernel()));
+                } else {
+                    if (!mem.paged().exists(name)) sec.requireKernel("terminate_process (crítico)");
+                    System.out.print(mem.terminate(name));
+                }
                 sec.audit().log("PROCESSO ENCERRADO: '" + name + "' por '" + sec.session().user().getName() + "'");
             }
+            case "ps" -> System.out.print(procs.ps());
             case "memory_status" -> {
                 boolean frames = line.contains("--frames");
                 if (line.contains("--reserved"))
@@ -239,6 +271,30 @@ public class Shell {
                 System.out.println(n == 0 ? "Relatório periódico desligado."
                         : "Relatório periódico a cada " + n + " operações de memória.");
             }
+            case "run_simulation" -> System.out.print(procs.runSteps(
+                    opt(line, "--process"),
+                    line.contains("--steps") ? Integer.parseInt(opt(line, "--steps")) : 1,
+                    sec.session().user().getName(), sec.session().isKernel()));
+            case "schedule" -> {
+                sec.requireKernel("schedule");
+                String algo = line.contains("--algorithm") ? opt(line, "--algorithm") : "Priority_RR";
+                int q = line.contains("--quantum") ? ProcessManager.parseMs(opt(line, "--quantum")) : 2;
+                System.out.print(procs.schedule(algo, q));
+                sec.audit().log("ESCALONADOR executado: " + algo + " quantum=" + q + "ms");
+            }
+            case "metrics" -> System.out.print(procs.metrics());
+            case "thread_create" -> {
+                String user = sec.session().user().getName();
+                System.out.print(procs.threadCreate(opt(line, "--process"), opt(line, "--name"),
+                        opt(line, "--script"), user, sec.session().isKernel()));
+                sec.audit().log("THREAD CRIADA: '" + opt(line, "--name") + "' em '" + opt(line, "--process") + "' por '" + user + "'");
+            }
+            case "thread_run" -> {
+                int max = line.contains("--max") ? Integer.parseInt(opt(line, "--max")) : 100;
+                System.out.print(procs.threadRun(opt(line, "--process"), max,
+                        sec.session().user().getName(), sec.session().isKernel()));
+            }
+            case "thread_status" -> System.out.print(procs.threadStatus(line.contains("--process") ? opt(line, "--process") : null));
             default -> System.out.println("Comando desconhecido: " + t[0]);
         }
         if (java.util.Set.of("create_process", "terminate_process", "execute_step",
@@ -306,7 +362,19 @@ public class Shell {
             memory_status [--reserved | --virtual [--frames]]
             frag_report
             memory_report_interval <N> (kernel)
-
+            
+            === PROCESSOS ===
+            create_process --name N --burst 8ms --priority 1 [--type critical|normal] [--size 16KB]
+                               [--syscall "read_disk at 3ms (duration: 4ms)" | --syscall "random"]
+                               [--arrival 2ms] [--refs 2,7,4]
+            ps
+            run_simulation --process N [--steps 3]
+            schedule [--algorithm Priority_RR|RR] [--quantum 2ms]   (kernel)
+            metrics
+            thread_create --process N --name T1 --script "lock M; work 2; unlock M"
+            thread_run --process N [--max 100]
+            thread_status [--process N]
+            
             exit""");
     }
 }

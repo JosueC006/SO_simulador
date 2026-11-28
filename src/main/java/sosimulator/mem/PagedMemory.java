@@ -13,6 +13,13 @@ public class PagedMemory {
     private int nextPid = 100;
     private long clock = 0;                     // relógio lógico: avança a cada acesso
     private long accesses, hits, faults, swapOuts, swapIns;
+    public record RefResult(int pid, String name, int page, boolean hit, int frame, boolean swapIn,
+                            boolean evicted, int victimPid, String victimName, int victimPage,
+                            int victimIdleMs, int timeMs) {}
+
+    private int lastVictimPid, lastVictimPage;
+    private String lastVictimName;
+    private PageTableEntry lastVictimEntry;
 
     public PagedMemory(int dynamicKB, int pageSizeKB) {
         this.pageSize = pageSizeKB * 1024;
@@ -45,6 +52,11 @@ public class PagedMemory {
         sb.append(String.format(Locale.US, "Fragmentação Interna Total: %d bytes (%.1f%% do espaço alocado em páginas)%n",
                 totalWaste, 100.0 * totalWaste / totalAlloc));
         return sb.toString();
+    }
+
+    public int pidOf(String name) {
+        VirtualProcess p = find(name);
+        return p == null ? -1 : p.pid();
     }
 
     public String occupancy(boolean frames) {
@@ -239,6 +251,10 @@ public class PagedMemory {
         loadOrder.remove(Integer.valueOf(victim));
 
         PageTableEntry ve = entryOf(victim);
+        lastVictimPid = frameOwner[victim];
+        lastVictimPage = framePage[victim];
+        lastVictimName = nameOf(victim);
+        lastVictimEntry = ve;
         sb.append(String.format("- Removendo Página Lógica %d do PID %d da RAM -> Salvando no Swap (Disco).%n",
                 framePage[victim], frameOwner[victim]));
         ve.frame = -1;
@@ -328,6 +344,50 @@ public class PagedMemory {
         if (n == 2) return "Páginas 0 e 1";
         if (n == 3) return "Páginas 0, 1 e 2";
         return "Páginas 0 a " + (n - 1);
+    }
+
+    public int pagesOf(int pid) {
+        VirtualProcess p = processes.get(pid);
+        return p == null ? 0 : p.pages();
+    }
+
+    /** Referência de CPU a uma página (usada pelo motor de processos). Devolve null se o PID/página não existir. */
+    public RefResult reference(int pid, int page, int timeMs) {
+        VirtualProcess p = processes.get(pid);
+        if (p == null || page < 0 || page >= p.pages()) return null;
+        PageTableEntry e = p.table()[page];
+        accesses++;
+
+        if (e.present()) {
+            hits++;
+            touch(e);
+            e.lastMs = timeMs;
+            return new RefResult(pid, p.name(), page, true, e.frame, false, false, -1, null, -1, -1, timeMs);
+        }
+
+        faults++;
+        boolean evicted = false;
+        int vPid = -1, vPage = -1, idle = -1;
+        String vName = null;
+        int frame = freeFrame();
+        if (frame < 0) {
+            evicted = true;
+            frame = evict(new StringBuilder());          // o texto detalhado da Etapa 4 é descartado aqui
+            vPid = lastVictimPid;
+            vPage = lastVictimPage;
+            vName = lastVictimName;
+            idle = lastVictimEntry.lastMs >= 0 ? timeMs - lastVictimEntry.lastMs : -1;
+        }
+
+        boolean fromSwap = e.inSwap;
+        if (fromSwap) { e.inSwap = false; swapIns++; }
+        frameOwner[frame] = pid;
+        framePage[frame] = page;
+        e.frame = frame;
+        touch(e);
+        e.lastMs = timeMs;
+        loadOrder.addLast(frame);
+        return new RefResult(pid, p.name(), page, false, frame, fromSwap, evicted, vPid, vName, vPage, idle, timeMs);
     }
 
     private static String fmt(double v) {

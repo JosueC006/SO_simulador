@@ -5,6 +5,7 @@ import sosimulator.disk.Disco;
 import sosimulator.fs.FileSystem;
 import sosimulator.io.IoDevice;
 import sosimulator.mem.MemManager;
+import sosimulator.proc.ProcessManager;
 import sosimulator.raid.*;
 import sosimulator.sec.SecurityContext;
 
@@ -17,6 +18,7 @@ public class Main {
         FileSystem fs = new FileSystem(io,
                 new IndexedAllocation(io.getTotalBlocks(), io.getBlockSize()), sec);
         MemManager mem = new MemManager(4096, 1024, 128, 4);
-        new Shell(fs, io, raid, sec, mem).run();
+        ProcessManager procs = new ProcessManager(mem, io);
+        new Shell(fs, io, raid, sec, mem, procs).run();
     }
 }
