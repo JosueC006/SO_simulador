@@ -2,14 +2,31 @@
 
 Simulador em Java, dividido em 5 etapas incrementais. Cada etapa se apoia na anterior: o sistema de arquivos grava em um dispositivo de E/S, que grava em um arranjo RAID. A segurança protege todos os comandos, e a memória e os processos usam essa mesma base.
 
-## Requisitos e execução
+## Acesso Online
 
-- Java 17 ou superior (o código usa `record`, *pattern matching* e blocos de texto). Desenvolvido com JDK 25.
-- Maven (opcional, o IntelliJ também compila sozinho).
+O simulador está disponível para acesso diretamente pelo navegador, sem necessidade de instalar Java ou baixar o projeto:
+
+🌐 **[Acessar o Simulador](https://so-simulator.onrender.com/)**
+
+> Na hospedagem gratuita, o serviço pode entrar em suspensão após um período de inatividade. O primeiro acesso após esse período pode levar alguns instantes para carregar.
+
+## Requisitos
+
+- Java 21 ou superior para executar o JAR disponibilizado.
+- Maven (necessário para compilar o projeto a partir do código-fonte).
+- Docker (opcional, para execução local em container).
+
+Desenvolvido utilizando JDK 25.
+
+## Execução Local
+
+### Via Maven
+
+Na raiz do projeto, execute:
 
 ```bash
-mvn compile
-java -cp target/classes sosimulator.Main
+mvn clean package
+java -jar target/so-simulator.jar
 ```
 
 Ao iniciar, é preciso fazer login. O usuário inicial é `root`, com senha `root`. Digite `help` para ver todos os comandos.
